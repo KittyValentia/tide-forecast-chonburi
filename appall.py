@@ -45,7 +45,7 @@ def load_all_published_forecasts():
 
 
 def save_published_forecast(station_key, payload_dict):
-    """บันทึกผลพยากรณ์ล่าสุดลงไฟล์กลาง และซิงก์ขึ้น GitHub อัตโนมัติ (ถ้าตั้งค่า Secrets ไว้)"""
+    """บันทึกผลพยากรณ์ล่าสุดลงไฟล์กลาง และซิงก์ขึ้น GitHub อัตโนมัติ"""
     all_data = load_all_published_forecasts()
     all_data[station_key] = payload_dict
     json_str = json.dumps(all_data, ensure_ascii=False, indent=2)
@@ -53,9 +53,10 @@ def save_published_forecast(station_key, payload_dict):
     with open(PUBLISH_FILE, "w", encoding="utf-8") as f:
         f.write(json_str)
 
-    gh_token = get_secret_safe("GITHUB_TOKEN", "")
-    gh_repo = get_secret_safe("GITHUB_REPO", "")
-    gh_branch = get_secret_safe("GITHUB_BRANCH", "main")
+    gh_token = get_secret_safe("GITHUB_TOKEN", "").strip()
+    gh_repo = get_secret_safe("GITHUB_REPO", "").strip()
+    gh_repo = re.sub(r"^https?://github\.com/", "", gh_repo).removesuffix(".git").strip("/")
+    gh_branch = get_secret_safe("GITHUB_BRANCH", "main").strip()
 
     if gh_token and gh_repo:
         api_url = f"https://api.github.com/repos/{gh_repo}/contents/{PUBLISH_FILE}"
@@ -94,11 +95,13 @@ def save_published_forecast(station_key, payload_dict):
             with urllib.request.urlopen(req_put, timeout=10) as resp:
                 if resp.status in (200, 201):
                     return True, "✅ เผยแพร่ผลพยากรณ์และซิงก์ขึ้น GitHub เรียบร้อยแล้ว (ผู้ใช้ทั่วไปเห็นข้อมูลใหม่ทันที)"
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="ignore")
+            return False, f"บันทึกในเซิร์ฟเวอร์สำเร็จ แต่ซิงก์ GitHub ไม่สำเร็จ: HTTP {e.code} ({gh_repo} @ {gh_branch}) -> {detail}"
         except Exception as e:
             return False, f"บันทึกในเซิร์ฟเวอร์สำเร็จ แต่ซิงก์ GitHub ไม่สำเร็จ: {e}"
 
     return True, "✅ เผยแพร่ผลพยากรณ์ขึ้นหน้าเว็บสาธารณะเรียบร้อยแล้ว"
-
 
 # ==============================================================================
 # 2. สมการฮาร์มอนิก & อัลกอริทึมเฉพาะสถานี
