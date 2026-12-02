@@ -19,18 +19,17 @@ import altair as alt
 import streamlit as st
 
 st.set_page_config(
-    page_title="ระบบพยากรณ์ระดับน้ำทะเลหนุน (สถานีเกาะสีชัง)",
-    page_icon="🏝️",
+    page_title="ระบบพยากรณ์ระดับน้ำทะเลหนุน (ต.บางปลาสร้อย)",
+    page_icon="🌊",
     layout="wide",
 )
 
 PUBLISH_FILE = "published_forecast.json"
-KSC_CONFIG_FILE = "kosichang_config.json"
+BPS_CONFIG_FILE = "bangplasoi_config.json"
 TZ_TH = timezone(timedelta(hours=7))
 
-# ค่าเริ่มต้น API Endpoint ของสถานีเกาะสีชัง (เกาะขามใหญ่ - Station ID 29)
-DEFAULT_KSC_API_URL = "http://203.147.59.19:3002/api/stations/29/graph/30"
-DEFAULT_KSC_DETAIL_URL = "http://203.147.59.19:3002/api/stations/detail/29"
+# ค่าเริ่มต้น API Endpoint ของสถานีบางปลาสร้อย (ตั้งค่าผ่าน Secrets: BANGPLASOI_API_URL หรือเมนูเจ้าหน้าที่ในหน้าเว็บ)
+DEFAULT_BPS_API_URL = ""
 
 THAI_MONTHS_SHORT = [
     "", "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
@@ -65,32 +64,36 @@ def get_secret_safe(key, default=""):
     return os.environ.get(key, default)
 
 
-def load_kosichang_api_config():
-    """โหลด URL และ Token ของ API สถานีเกาะสีชังจาก Secrets, Env หรือไฟล์ Config"""
-    url_env = get_secret_safe("KOSICHANG_API_URL", "").strip()
-    tok_env = get_secret_safe("KOSICHANG_API_TOKEN", "").strip()
+def load_bangplasoi_api_config():
+    """โหลด URL และ Token ของ API สถานีบางปลาสร้อยจาก Secrets, Env หรือไฟล์ Config"""
+    url_env = (
+        get_secret_safe("BANGPLASOI_API_URL", "").strip()
+        or get_secret_safe("BANGPLASOI_DATA_URL", "").strip()
+    )
+    tok_env = get_secret_safe("BANGPLASOI_API_TOKEN", "").strip()
     if url_env:
         return url_env, tok_env
-    if os.path.exists(KSC_CONFIG_FILE):
+    if os.path.exists(BPS_CONFIG_FILE):
         try:
-            with open(KSC_CONFIG_FILE, "r", encoding="utf-8") as f:
+            with open(BPS_CONFIG_FILE, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-                u = str(cfg.get("api_url", "")).strip()
+                u = str(cfg.get("api_url") or cfg.get("data_url") or "").strip()
                 t = str(cfg.get("api_token", "")).strip()
                 if u:
                     return u, t
         except Exception:
             pass
-    return DEFAULT_KSC_API_URL, tok_env
+    return DEFAULT_BPS_API_URL, tok_env
 
 
-def save_kosichang_api_config(api_url, api_token=""):
-    """บันทึกการตั้งค่า API Endpoint ของสถานีเกาะสีชัง"""
+def save_bangplasoi_api_config(api_url, api_token=""):
+    """บันทึกการตั้งค่า API Endpoint ของสถานีบางปลาสร้อย"""
     payload = {
         "api_url": str(api_url).strip(),
+        "data_url": str(api_url).strip(),
         "api_token": str(api_token).strip(),
     }
-    with open(KSC_CONFIG_FILE, "w", encoding="utf-8") as f:
+    with open(BPS_CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
@@ -138,8 +141,8 @@ def compute_payload_signature(payload_dict):
 
 
 def save_published_forecast(payload_dict, force_github=False):
-    """บันทึกผลพยากรณ์ล่าสุดของเกาะสีชังลงไฟล์กลาง และซิงก์ขึ้น GitHub อัตโนมัติ"""
-    station_key = "kosichang"
+    """บันทึกผลพยากรณ์ล่าสุดของบางปลาสร้อยลงไฟล์กลาง และซิงก์ขึ้น GitHub อัตโนมัติ"""
+    station_key = "bangplasoi"
     all_data = load_all_published_forecasts()
     existing_station = all_data.get(station_key, {})
     safe_payload = make_json_safe(payload_dict)
@@ -182,7 +185,7 @@ def save_published_forecast(payload_dict, force_github=False):
             return False, f"บันทึกในเซิร์ฟเวอร์สำเร็จ แต่เชื่อมต่อ GitHub ไม่ได้: {e}"
 
         body = {
-            "message": "Auto-publish latest forecast for kosichang",
+            "message": "Auto-publish latest forecast for bangplasoi",
             "content": base64.b64encode(json_str.encode("utf-8")).decode("ascii"),
             "branch": gh_branch,
         }
@@ -209,24 +212,52 @@ def save_published_forecast(payload_dict, force_github=False):
 
 
 # ==============================================================================
-# 2. สมการฮาร์มอนิก & อัลกอริทึมเฉพาะสถานีเกาะสีชัง (รองรับดีเลย์ 15-30 นาที)
+# 2. สมการฮาร์มอนิก & อัลกอริทึม Rolling Anchor (สถานีบางปลาสร้อย)
 # ==============================================================================
 def harmonic_peak_locked(t, H0, A, T_half=360.0):
     return H0 + A * np.cos(np.pi * (t - 300.0) / T_half)
 
 
 def harmonic_anchored(t, t_anchor, h_anchor, A_base, T_half=360.0):
-    """
-    สมการเส้นโค้งฮาร์มอนิกแบบตรึงจุดตรวจวัดล่าสุด (Anchored Harmonic Curve)
-    - ชดเชยช่วงข้อมูลดีเลย์ 15-30 นาทีอัตโนมัติ และพยากรณ์ต่อเนื่องสู่จุดสูงสุดที่นาทีที่ 300
-    """
+    """สมการเส้นโค้งฮาร์มอนิกแบบตรึงจุดตรวจวัดล่าสุด (Anchored Harmonic Curve)"""
     return h_anchor + A_base * (
         np.cos(np.pi * (t - 300.0) / T_half) - np.cos(np.pi * (t_anchor - 300.0) / T_half)
     )
 
 
+def compute_fresh_jump_rolling_anchor(
+    t_obs,
+    h_obs,
+    A_base=0.84,
+    H0_base=0.92,
+    T_half=360.0,
+    fresh_tol=0.005,
+    spike_limit=0.80,
+):
+    valid_t, valid_h, spike_count = [], [], 0
+    for t_val, h_val in zip(t_obs, h_obs):
+        if np.isnan(t_val) or np.isnan(h_val):
+            continue
+        if len(valid_h) > 0 and abs(h_val - valid_h[-1]) > spike_limit:
+            spike_count += 1
+            continue
+        valid_t.append(float(t_val))
+        valid_h.append(float(h_val))
+
+    if len(valid_h) == 0:
+        t_anchor = 0.0
+        h_anchor = float(harmonic_peak_locked(0.0, H0=H0_base, A=A_base, T_half=T_half))
+        return t_anchor, h_anchor, [], [], spike_count
+
+    t_anchor, h_anchor = valid_t[0], valid_h[0]
+    for i in range(1, len(valid_h)):
+        if abs(valid_h[i] - valid_h[i - 1]) > fresh_tol:
+            t_anchor, h_anchor = valid_t[i], valid_h[i]
+    return t_anchor, h_anchor, valid_t, valid_h, spike_count
+
+
 # ==============================================================================
-# 3. ฟังก์ชันจัดการวัน-เวลา และตัวแปลงข้อมูล API / CSV ของสถานีเกาะสีชัง
+# 3. ฟังก์ชันจัดการวัน-เวลา และตัวแปลงข้อมูล API / CSV
 # ==============================================================================
 def normalize_date_str_flexible(val):
     """แปลงวันที่จาก tide_table.csv (รองรับทั้ง YYYY-MM-DD, DD/MM/YYYY และ พ.ศ.) เป็น YYYY-MM-DD"""
@@ -307,16 +338,13 @@ def format_thai_time(time_str):
 
 
 def select_best_tide_round(df_tide_table, target_date_str, reference_dt=None):
-    """
-    เลือกรอบน้ำขึ้นสูงสุดที่เหมาะสมที่สุดจาก tide_table.csv
-    - รองรับวันที่มีน้ำขึ้น 2 รอบ โดยเลือกจากช่วงหน้าต่าง 300 นาทีที่ตรงกับเวลาปัจจุบันหรือรอบถัดไปของวัน
-    """
+    """เลือกรอบน้ำขึ้นสูงสุดที่เหมาะสมที่สุดจาก tide_table.csv"""
     if df_tide_table is None or df_tide_table.empty:
-        return "11:10", 1, 1
+        return "08:11", 1, 1
 
     day_rows = df_tide_table[df_tide_table["date_norm"] == target_date_str]
     if day_rows.empty:
-        return "11:10", 1, 1
+        return "08:11", 1, 1
     total_rounds = len(day_rows)
     if total_rounds == 1 or reference_dt is None:
         r0 = day_rows.iloc[0]
@@ -341,23 +369,6 @@ def select_best_tide_round(df_tide_table, target_date_str, reference_dt=None):
 
     r_last = day_rows.iloc[-1]
     return r_last["peak_time_clean"], int(r_last.get("peak_round", total_rounds)), total_rounds
-
-
-def extract_date_from_text(text):
-    if not text or str(text).strip().lower() == "nan":
-        return None
-    m_iso = re.search(r"(\d{4}-\d{2}-\d{2})", str(text))
-    if m_iso:
-        return m_iso.group(1)
-    m_dmy = re.search(r"(\d{1,2})[\s_-]+([A-Za-z]{3,9})[\s_-]+(\d{4})", str(text))
-    if m_dmy:
-        day, mon_str, year = m_dmy.groups()
-        for fmt in ("%d %b %Y", "%d %B %Y"):
-            try:
-                return datetime.strptime(f"{int(day)} {mon_str.title()} {year}", fmt).strftime("%Y-%m-%d")
-            except ValueError:
-                pass
-    return None
 
 
 THAI_MONTH_MAP = {
@@ -459,30 +470,6 @@ def parse_thai_or_iso_datetime(val):
     return None
 
 
-def compute_minutes_anchored_to_peak(series, peak_time_raw):
-    peak_dt, _ = parse_time_dt(peak_time_raw)
-    if peak_dt is None:
-        return None
-    start_dt = peak_dt - timedelta(minutes=300)
-    start_min_of_day = start_dt.hour * 60 + start_dt.minute
-
-    minute_indices = []
-    for val in series:
-        dt_parsed, _ = parse_time_dt(val)
-        if dt_parsed is None:
-            minute_indices.append(np.nan)
-            continue
-        cur_min_of_day = dt_parsed.hour * 60 + dt_parsed.minute
-        diff = cur_min_of_day - start_min_of_day
-        if diff < -360:
-            diff += 1440
-        elif diff > 1080:
-            diff -= 1440
-        minute_indices.append(int(round(diff)))
-    s_out = pd.Series(minute_indices, index=series.index)
-    return s_out if s_out.notna().sum() >= 2 else None
-
-
 def normalize_header_if_needed(df):
     cols_joined = " ".join(str(c) for c in df.columns)
     if any(k in cols_joined for k in ("ระดับน้ำจริง", "Actual", "ระดับน้ำตรวจวัด", "วัน-เวลา", "timestamp", "Water", "water_level")):
@@ -544,12 +531,8 @@ def normalize_google_sheet_url(url):
 
 
 def parse_telemetry_json_to_df(payload):
-    """
-    แปลงข้อมูล JSON API สถานีเกาะสีชังให้เป็น DataFrame มาตรฐาน
-    รองรับทั้ง Telemetry Graph API (/api/stations/29/graph/30) และ Detail API (/api/stations/detail/29)
-    """
+    """แปลงข้อมูล JSON API ของหัววัดบางปลาสร้อยให้เป็น DataFrame มาตรฐาน"""
     if isinstance(payload, dict):
-        # 1) รูปแบบ Telemetry Graph API: {"status": true, "data": [{"name": "ระดับน้ำ (ม.)", "dataPoints": [...]}, ...]}
         data_field = payload.get("data")
         if isinstance(data_field, list) and len(data_field) > 0 and isinstance(data_field[0], dict) and "dataPoints" in data_field[0]:
             series_map = {}
@@ -563,14 +546,9 @@ def parse_telemetry_json_to_df(payload):
                         series_map[s_name] = df_s
 
             wl_key = next((k for k in series_map if "ระดับน้ำ" in k or "water" in k.lower() or "level" in k.lower()), None)
-            bat_key = next((k for k in series_map if "แบตเตอรี่" in k or "batt" in k.lower()), None)
             if wl_key is not None:
-                df_merged = series_map[wl_key].copy()
-                if bat_key is not None:
-                    df_merged = df_merged.merge(series_map[bat_key], on="วัน-เวลา", how="left")
-                return df_merged
+                return series_map[wl_key].copy()
 
-        # 2) รูปแบบ Detail API จุดเดียว: {"status": true, "data": {"sensors": [{"parameters": [...]}]}}
         if isinstance(data_field, dict) and "sensors" in data_field:
             rows = []
             for sensor in data_field.get("sensors", []):
@@ -586,7 +564,6 @@ def parse_telemetry_json_to_df(payload):
             if rows:
                 return pd.DataFrame(rows)
 
-        # 3) รูปแบบรายการในคีย์ data / records / items / rows / result / logs / values
         for list_key in ("data", "records", "items", "rows", "result", "logs", "values", "history"):
             if isinstance(payload.get(list_key), list) and len(payload[list_key]) > 0:
                 return normalize_header_if_needed(pd.DataFrame(payload[list_key]))
@@ -598,55 +575,44 @@ def parse_telemetry_json_to_df(payload):
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def fetch_kosichang_api_raw_df(url, api_token="", fallback_urls=(DEFAULT_KSC_DETAIL_URL,)):
-    """
-    ดึงข้อมูลสดจาก API สถานีเกาะสีชังโดยตรง (พร้อมสลับไปใช้ /detail/29 อัตโนมัติหาก /graph/30 ขัดข้อง)
-    """
-    urls_to_try = []
-    for u in [url] + list(fallback_urls or ()):
-        u_clean = str(u).strip()
-        if u_clean and u_clean not in urls_to_try:
-            urls_to_try.append(u_clean)
+def fetch_bangplasoi_api_raw_df(url, api_token=""):
+    """ดึงข้อมูลสดจาก API สถานีบางปลาสร้อย (รองรับ JSON API, CSV API และ Google Sheets)"""
+    u_clean = str(url).strip()
+    if not u_clean:
+        raise ConnectionError("ไม่ได้ระบุ URL ของ API")
 
-    errors = []
-    for idx, raw_u in enumerate(urls_to_try):
-        target_url = normalize_google_sheet_url(raw_u)
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TideForecastDashboard/2.1",
-            "Accept": "application/json, text/csv, */*",
-        }
-        if api_token:
-            headers["Authorization"] = api_token if api_token.lower().startswith("bearer ") else f"Bearer {api_token}"
+    target_url = normalize_google_sheet_url(u_clean)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TideForecastDashboard/2.1",
+        "Accept": "application/json, text/csv, */*",
+    }
+    if api_token:
+        headers["Authorization"] = api_token if api_token.lower().startswith("bearer ") else f"Bearer {api_token}"
 
-        try:
-            req = urllib.request.Request(target_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                raw_bytes = resp.read()
-                content_type = resp.headers.get("Content-Type", "").lower()
+    try:
+        req = urllib.request.Request(target_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw_bytes = resp.read()
+            content_type = resp.headers.get("Content-Type", "").lower()
 
-            text_preview = raw_bytes[:500].decode("utf-8", errors="ignore").lstrip()
-            if "application/json" in content_type or text_preview.startswith("{") or text_preview.startswith("["):
-                payload = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-                df_json = parse_telemetry_json_to_df(payload)
-                if df_json is not None and not df_json.empty:
-                    used_note = " (ใช้ API สำรอง /detail/29)" if idx > 0 else ""
-                    return df_json, used_note
-                raise ValueError("API ตอบกลับ JSON แต่ไม่มีรายการข้อมูลระดับน้ำ")
+        text_preview = raw_bytes[:500].decode("utf-8", errors="ignore").lstrip()
+        if "application/json" in content_type or text_preview.startswith("{") or text_preview.startswith("["):
+            payload = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            df_json = parse_telemetry_json_to_df(payload)
+            if df_json is not None and not df_json.empty:
+                return df_json
+            raise ValueError("API ตอบกลับ JSON แต่ไม่มีรายการข้อมูลระดับน้ำ")
 
-            df_csv = read_dataframe_from_bytes(raw_bytes, "live_api_feed.csv")
-            if df_csv is not None and not df_csv.empty:
-                return df_csv, ""
-            raise ValueError("ไฟล์ CSV จาก API ว่างเปล่า")
-        except Exception as e:
-            errors.append(f"{type(e).__name__}: {e}")
-
-    raise ConnectionError(" | ".join(errors) if errors else "ไม่ได้ระบุ URL ของ API")
+        df_csv = read_dataframe_from_bytes(raw_bytes, "live_api_feed.csv")
+        if df_csv is not None and not df_csv.empty:
+            return df_csv
+        raise ValueError("ไฟล์ CSV จาก API ว่างเปล่า")
+    except Exception as e:
+        raise ConnectionError(f"{type(e).__name__}: {e}")
 
 
-def extract_sensor_timeseries_df(raw_df, default_unit="m"):
-    """
-    แยกคอลัมน์วัน-เวลา ระดับน้ำ (หน่วยเมตร MSL) และแรงดันแบตเตอรี่ (VDC) จากทั้งข้อมูล API และไฟล์ CSV
-    """
+def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
+    """แยกคอลัมน์วัน-เวลา และระดับน้ำ (หน่วยเมตร) จากทั้งข้อมูล API และไฟล์ CSV"""
     if raw_df is None or raw_df.empty:
         return None
     df_clean = raw_df.dropna(how="all").copy()
@@ -656,29 +622,25 @@ def extract_sensor_timeseries_df(raw_df, default_unit="m"):
         "วัน-เวลา",
         ["วัน-เวลา", "timestamp", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
     )
-
+    # 1. ค้นหาคอลัมน์ระดับน้ำจริงก่อนเสมอ (ป้องกันไม่ให้ไปหยิบ measure_level หรือ ref_level)
     wl_col = None
-    priority_wl_keys = ["ระดับน้ำ (ม.)", "water_level", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "actual", "wl"]
+    priority_wl_keys = ["water_level", "ระดับน้ำ (ม.)", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "actual", "wl"]
     exclude_wl_keys = ["measure_level", "ref_level", "reference"]
+
     clean_cols = {str(c).strip().lower(): c for c in df_clean.columns}
     for key in priority_wl_keys:
         if key in clean_cols:
             wl_col = clean_cols[key]
             break
+
     if wl_col is None:
         for col in df_clean.columns:
             c_low = str(col).strip().lower()
             if any(ex in c_low for ex in exclude_wl_keys):
                 continue
-            if any(kw in c_low for kw in ["ระดับน้ำ", "water_level", "water", "actual", "wl", "level"]):
+            if any(kw in c_low for kw in ["water_level", "ระดับน้ำ", "water", "actual", "wl", "level"]):
                 wl_col = col
                 break
-
-    bat_col = find_matching_column(
-        df_clean.columns,
-        "แบตเตอรี่ (VDC)",
-        ["แบตเตอรี่", "battery", "vdc"],
-    )
 
     if dt_col is not None:
         df_clean["dt"] = df_clean[dt_col].apply(parse_thai_or_iso_datetime)
@@ -709,25 +671,19 @@ def extract_sensor_timeseries_df(raw_df, default_unit="m"):
         med_val = wl_num.dropna().median() if wl_num.notna().any() else 0.0
         df_clean["wl_m"] = wl_num / 100.0 if med_val > 15.0 else wl_num
 
-    if bat_col is not None:
-        df_clean["battery_vdc"] = pd.to_numeric(df_clean[bat_col], errors="coerce")
-    else:
-        df_clean["battery_vdc"] = np.nan
-
-    # กรองตัดช่องเวลาในอนาคตที่ API ส่งค่า null กลับมา
     df_valid = df_clean[df_clean["wl_m"].notna()].reset_index(drop=True)
     return df_valid if not df_valid.empty else None
 
 
-def discover_local_kosichang_file():
-    """ค้นหาไฟล์ CSV/Excel สำรองของสถานีเกาะสีชังในโฟลเดอร์โปรเจกต์"""
+def discover_local_bangplasoi_file():
+    """ค้นหาไฟล์ CSV/Excel สำรองของสถานีบางปลาสร้อยในโฟลเดอร์โปรเจกต์"""
     candidates = []
     for pattern in ("*.csv", "*.xlsx", "*.xls"):
         for path in glob.glob(pattern):
             base = os.path.basename(path).lower()
             if base == "tide_table.csv":
                 continue
-            if any(k in base for k in ("kosichang", "sichang", "kham", "เกาะสีชัง", "เกาะขาม")):
+            if not any(k in base for k in ("kosichang", "sichang", "kham", "เกาะสีชัง", "เกาะขาม")):
                 candidates.append(path)
 
     candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
@@ -735,7 +691,7 @@ def discover_local_kosichang_file():
         try:
             with open(path, "rb") as f:
                 df_test = read_dataframe_from_bytes(f.read(), path)
-            parsed_df = extract_sensor_timeseries_df(df_test, default_unit="m")
+            parsed_df = extract_sensor_timeseries_df(df_test, default_unit="auto")
             if parsed_df is not None and len(parsed_df) > 0:
                 return path, df_test
         except Exception:
@@ -744,62 +700,24 @@ def discover_local_kosichang_file():
 
 
 # ==============================================================================
-# 4. ฟังก์ชันคำนวณผลพยากรณ์สถานีเกาะสีชัง (รองรับทั้ง API สด และไฟล์ CSV อัปโหลด)
+# 4. ฟังก์ชันคำนวณผลพยากรณ์สถานีตำบลบางปลาสร้อย
 # ==============================================================================
-def build_kosichang_forecast_payload(
+def build_bangplasoi_forecast_payload(
     raw_df,
     df_tide_table,
     selected_date=None,
-    peak_time_override=None,
-    H0_base=1.85,
-    A_base=0.80,
-    T_half=360.0,
-    warn_level=4.15,
-    crit_level=4.35,
-    source_desc="ดึงข้อมูลสดอัตโนมัติจาก API เกาะสีชัง",
+    H0_base=0.92,
+    A_base=0.84,
+    warn_level=1.86,
+    crit_level=1.97,
+    source_desc="อัปเดตอัตโนมัติจาก API",
     force_current_day=True,
     api_configured=True,
 ):
-    """
-    คำนวณผลพยากรณ์สถานีเกาะสีชัง (เกาะขามใหญ่) จากข้อมูล API สด หรือไฟล์ CSV/Excel
-    รองรับการชดเชยความหน่วงสัญญาณ (Delay 15-30 นาที) อัตโนมัติ
-    """
     now_th = now_thailand()
     today_str = now_th.strftime("%Y-%m-%d")
 
-    df_clean = None
-    if raw_df is not None and not raw_df.empty:
-        df_clean = extract_sensor_timeseries_df(raw_df, default_unit="m")
-
-        if df_clean is None:
-            actual_col = find_matching_column(raw_df.columns, "ระดับน้ำจริง (Actual, m MSL)", ["ระดับน้ำจริง", "actual"])
-            time_col = find_matching_column(raw_df.columns, "เวลา (Time)", ["เวลา", "time"])
-            date_col = find_matching_column(raw_df.columns, "วันที่ (Date)", ["วันที่", "date"])
-            if actual_col is not None and time_col is not None:
-                d_str = (
-                    extract_date_from_text(str(raw_df[date_col].dropna().iloc[0]))
-                    if date_col and raw_df[date_col].notna().any()
-                    else (selected_date or today_str)
-                )
-                pt_tmp = peak_time_override
-                if not pt_tmp:
-                    pt_tmp, _, _ = select_best_tide_round(df_tide_table, d_str, reference_dt=now_th)
-                pt_dt, _ = parse_time_dt(pt_tmp)
-                pt_hhmm = pt_dt.strftime("%H:%M") if pt_dt else "11:10"
-                t_pk = datetime.strptime(f"{d_str} {pt_hhmm}", "%Y-%m-%d %H:%M")
-                t_st = t_pk - timedelta(minutes=300)
-                min_idx_s = compute_minutes_anchored_to_peak(raw_df[time_col], pt_hhmm)
-                if min_idx_s is not None:
-                    tmp_df = pd.DataFrame(
-                        {
-                            "min_idx": min_idx_s,
-                            "wl_m": pd.to_numeric(raw_df[actual_col], errors="coerce"),
-                            "battery_vdc": np.nan,
-                        }
-                    ).dropna(subset=["min_idx", "wl_m"])
-                    tmp_df["dt"] = tmp_df["min_idx"].apply(lambda m: t_st + timedelta(minutes=float(m)))
-                    df_clean = tmp_df.sort_values("dt").reset_index(drop=True)
-
+    df_clean = extract_sensor_timeseries_df(raw_df, default_unit="auto") if raw_df is not None else None
     avail_dates = (
         sorted(df_clean["dt"].dt.strftime("%Y-%m-%d").unique().tolist())
         if df_clean is not None and not df_clean.empty
@@ -828,19 +746,12 @@ def build_kosichang_forecast_payload(
         else pd.DataFrame()
     )
     ref_dt = now_th if selected_date == today_str else (day_df["dt"].max() if not day_df.empty else now_th)
+    peak_time_raw, peak_round, total_rounds = select_best_tide_round(df_tide_table, selected_date, reference_dt=ref_dt)
 
-    if peak_time_override:
-        peak_time_raw = peak_time_override
-        peak_round, total_rounds = 1, 1
-    else:
-        peak_time_raw, peak_round, total_rounds = select_best_tide_round(
-            df_tide_table, selected_date, reference_dt=ref_dt
-        )
-
-    A_eff = 0.36 if (total_rounds >= 2 and peak_round >= 2 and abs(A_base - 0.80) < 1e-6) else A_base
+    A_eff = 0.42 if (total_rounds >= 2 and peak_round >= 2 and abs(A_base - 0.84) < 1e-6) else A_base
 
     peak_dt_parsed, _ = parse_time_dt(peak_time_raw)
-    peak_time_hhmm = peak_dt_parsed.strftime("%H:%M") if peak_dt_parsed else "11:10"
+    peak_time_hhmm = peak_dt_parsed.strftime("%H:%M") if peak_dt_parsed else "08:11"
     t_peak_full = datetime.strptime(f"{selected_date} {peak_time_hhmm}", "%Y-%m-%d %H:%M")
     t_start_full = t_peak_full - timedelta(minutes=300)
     cycle_window_str = f"{t_start_full.strftime('%H:%M')} - {t_peak_full.strftime('%H:%M')} น."
@@ -849,117 +760,80 @@ def build_kosichang_forecast_payload(
     dates_301 = [(t_start_full + timedelta(minutes=m)).strftime("%Y-%m-%d") for m in range(301)]
 
     t_all = np.arange(0, 301, 1, dtype=float)
-    h_astro = np.round(harmonic_peak_locked(t_all, H0=H0_base, A=A_eff, T_half=T_half), 2)
-    astro_peak = float(np.round(H0_base + A_eff, 2))
+    h_astro = harmonic_peak_locked(t_all, H0=H0_base, A=A_eff)
+    astro_peak = float(H0_base + A_eff)
     time_peak_display = format_thai_time(peak_time_hhmm)
     thai_date_display = format_thai_date(selected_date)
 
-    latest_bat_str = ""
-    if df_clean is not None and "battery_vdc" in df_clean.columns and df_clean["battery_vdc"].notna().any():
-        bat_val = float(df_clean["battery_vdc"].dropna().iloc[-1])
-        latest_bat_str = f" | แบตเตอรี่ {bat_val:.2f} VDC"
-
     if df_clean is not None and not df_clean.empty:
         win_df = df_clean[(df_clean["dt"] >= t_start_full) & (df_clean["dt"] <= t_peak_full)].copy()
-        win_df["min_idx"] = ((win_df["dt"] - t_start_full).dt.total_seconds() / 60.0).round().astype(int)
-        win_df = win_df[(win_df["min_idx"] >= 0) & (win_df["min_idx"] <= 300)].drop_duplicates(
-            subset=["min_idx"], keep="last"
-        ).sort_values("min_idx")
-        win_cut = win_df[win_df["min_idx"] <= 180].copy()
+        win_df["min_idx"] = (win_df["dt"] - t_start_full).dt.total_seconds() / 60.0
+        win_cut = win_df[win_df["min_idx"] <= 180]
         if win_cut.empty and not win_df.empty:
-            win_cut = win_df[win_df["min_idx"] <= 295].copy()
+            win_cut = win_df[win_df["min_idx"] <= 295]
     else:
         win_cut = pd.DataFrame(columns=["min_idx", "wl_m"])
 
     has_live_data = len(win_cut) > 0 and win_cut["wl_m"].notna().any()
 
     if has_live_data:
-        t_obs = win_cut["min_idx"].values.astype(float)
-        h_obs = win_cut["wl_m"].values.astype(float)
-        t_last = float(t_obs[-1])
-        h_last = float(h_obs[-1])
-
-        t_fc = np.arange(int(t_last), 301, 1, dtype=float)
-        h_fc = np.round(harmonic_anchored(t_fc, t_last, h_last, A_eff, T_half), 2)
-        h_curve_all = np.round(harmonic_anchored(t_all, t_last, h_last, A_eff, T_half), 2)
-
-        predicted_peak = float(h_fc[-1])
-        astro_at_anchor = float(harmonic_peak_locked(t_last, H0_base, A_eff, T_half))
-        surge_offset = h_last - astro_at_anchor
-        time_last_str = format_thai_time(full_times_301[min(int(t_last), 300)])
-
-        delay_minutes = max(0, 180 - int(t_last))
-        delay_gap_start = int(t_last) if delay_minutes > 0 else None
-        delay_gap_end = 180 if delay_minutes > 0 else None
-        nowcast_180 = float(np.round(harmonic_anchored(180.0, t_last, h_last, A_eff, T_half), 2))
-        time_180_str = format_thai_time(full_times_301[180])
-
-        m1_label = f"ระดับน้ำจริงล่าสุด (นาทีที่ {int(t_last)})"
-        m1_val = f"{h_last:.2f} ม."
-        m1_sub = (
-            f"เวลา {time_last_str} (ดีเลย์ {delay_minutes} นาที | Nowcast {time_180_str}: {nowcast_180:.2f} ม.)"
-            if delay_minutes > 0
-            else f"เวลา {time_last_str}{latest_bat_str}"
+        t_anchor, h_anchor, valid_t, valid_h, _ = compute_fresh_jump_rolling_anchor(
+            win_cut["min_idx"].tolist(), win_cut["wl_m"].tolist(), A_base=A_eff, H0_base=H0_base
         )
-        m3_label = "มวลน้ำหนุนส่วนเพิ่ม (Surge Offset)"
-        m3_val = f"{surge_offset:+.2f} ม."
-        m3_sub = f"เทียบฐานดาราศาสตร์ {astro_at_anchor:.2f} ม."
+        t_fc = np.arange(int(round(t_anchor)), 301, 1, dtype=float)
+        h_fc = harmonic_anchored(t_fc, t_anchor, h_anchor, A_base=A_eff)
+        predicted_peak = float(h_fc[-1])
+        surge_diff = predicted_peak - astro_peak
+        anchor_time_str = (t_start_full + timedelta(minutes=int(round(t_anchor)))).strftime("%H:%M")
 
-        actual_map = {int(m): float(v) for m, v in zip(t_obs, h_obs)}
-        forecast_map = {int(m): float(v) for m, v in zip(t_fc, h_fc)}
-        data_status_note = f"{source_desc} (วันที่ {thai_date_display}{latest_bat_str})"
+        m1_label = "จุดตรึงล่าสุด (Rolling Anchor)"
+        m1_val = f"{h_anchor:.3f} ม."
+        m1_sub = f"ข้อมูลจริงเวลา {anchor_time_str} น."
+        actual_map = {int(round(m)): float(v) for m, v in zip(valid_t, valid_h) if 0 <= int(round(m)) <= 300}
+        forecast_map = {int(round(m)): float(v) for m, v in zip(t_fc, h_fc) if 0 <= int(round(m)) <= 300}
+        data_status_note = f"{source_desc} (วันที่ {thai_date_display})"
     else:
         t_fc = t_all
         h_fc = h_astro
-        h_curve_all = h_astro
         predicted_peak = astro_peak
-        delay_minutes = 0
-        delay_gap_start = None
-        delay_gap_end = None
-        nowcast_180 = None
-        time_180_str = format_thai_time(full_times_301[180])
+        surge_diff = 0.0
         actual_map = {}
         forecast_map = {int(m): float(h_astro[m]) for m in range(301)}
 
-        m1_label = "สถานะข้อมูลหัววัดเกาะสีชัง"
-        m1_val = "รอข้อมูลสด"
-        if latest_sensor_date:
-            m1_sub = f"ข้อมูลล่าสุดใน API: {latest_sensor_dt_str}{latest_bat_str}"
+        m1_label = "สถานะข้อมูลหัววัดวันนี้"
+        m1_val = "รอตั้งค่า API" if not api_configured else "รอข้อมูลสด"
+        if not api_configured:
+            m1_sub = "ยังไม่ได้ใส่ลิงก์ API บางปลาสร้อย"
+            data_status_note = f"พยากรณ์ฐานประจำวัน {thai_date_display} (ยังไม่ได้ตั้งค่าลิงก์ API สถานีบางปลาสร้อย)"
+        elif latest_sensor_date:
+            m1_sub = f"ข้อมูลล่าสุดในระบบ: {latest_sensor_dt_str}"
             data_status_note = (
-                f"พยากรณ์ฐานประจำวัน {thai_date_display} (ไม่พบข้อมูลรอบ {cycle_window_str} | ล่าสุดใน API: {latest_sensor_dt_str})"
+                f"พยากรณ์ฐานประจำวัน {thai_date_display} (ไม่พบข้อมูลในช่วงรอบ {cycle_window_str} | ล่าสุดใน API: {latest_sensor_dt_str})"
             )
         else:
             m1_sub = f"รอบเวลาเป้าหมาย {cycle_window_str}"
             data_status_note = f"พยากรณ์ฐานประจำวัน {thai_date_display} ({source_desc})"
 
-        m3_label = "มวลน้ำหนุนส่วนเพิ่ม (Surge Offset)"
-        m3_val = "+0.00 ม."
-        m3_sub = f"เทียบฐานดาราศาสตร์ {astro_peak:.2f} ม."
-
-    breach_crit = t_fc[h_fc >= crit_level]
-    breach_warn = t_fc[h_fc >= warn_level]
-    if len(breach_crit) > 0:
-        b_time = format_thai_time(full_times_301[min(int(breach_crit[0]), 300)])
+    breach_idx = np.where(h_fc >= crit_level)[0]
+    if len(breach_idx) > 0:
+        b_str = (t_start_full + timedelta(minutes=int(round(t_fc[breach_idx[0]])))).strftime("%H:%M")
         alert_type = "critical"
         alert_msg = (
-            f"🚨 **แจ้งเตือนระดับวิกฤต (เกาะสีชัง | {thai_date_display}):** คาดการณ์ระดับน้ำสูงสุด **{predicted_peak:.2f} ม.** ({time_peak_display}) "
-            f"เริ่มแตะเกณฑ์วิกฤต ({crit_level:.2f} ม.) เวลา **{b_time}**"
+            f"🚨 **แจ้งเตือนวิกฤต (ต.บางปลาสร้อย | {thai_date_display}):** คาดการณ์ระดับน้ำสูงสุด **{predicted_peak:.3f} ม.** ({time_peak_display}) "
+            f"เริ่มเกินเกณฑ์วิกฤต ({crit_level:.2f} ม.) เวลา **{b_str} น.**"
         )
-    elif len(breach_warn) > 0:
-        b_time = format_thai_time(full_times_301[min(int(breach_warn[0]), 300)])
+    elif predicted_peak >= warn_level:
         alert_type = "warning"
         alert_msg = (
-            f"⚠️ **แจ้งเตือนระดับเฝ้าระวัง (เกาะสีชัง | {thai_date_display}):** คาดการณ์ระดับน้ำสูงสุด **{predicted_peak:.2f} ม.** ({time_peak_display}) "
-            f"เริ่มแตะเกณฑ์เฝ้าระวัง ({warn_level:.2f} ม.) เวลา **{b_time}**"
+            f"⚠️ **เกณฑ์เฝ้าระวัง (ต.บางปลาสร้อย | {thai_date_display}):** คาดการณ์ระดับน้ำสูงสุด **{predicted_peak:.3f} ม.** ({time_peak_display})"
         )
     else:
         alert_type = "normal"
         alert_msg = (
-            f"✅ **สถานการณ์ปกติ (เกาะสีชัง | {thai_date_display}):** คาดการณ์ระดับน้ำสูงสุด **{predicted_peak:.2f} ม.** ({time_peak_display}) "
-            f"ต่ำกว่าเกณฑ์เฝ้าระวัง"
+            f"✅ **สถานการณ์ปกติ (ต.บางปลาสร้อย | {thai_date_display}):** คาดการณ์ระดับน้ำสูงสุด **{predicted_peak:.3f} ม.** ({time_peak_display})"
         )
 
-    payload_ksc = {
+    payload_bps = {
         "published_at": f"{now_th.strftime('%Y-%m-%d %H:%M:%S')} | {data_status_note}",
         "date_label": selected_date,
         "thai_date_label": thai_date_display,
@@ -969,80 +843,70 @@ def build_kosichang_forecast_payload(
         "latest_sensor_date": latest_sensor_date,
         "latest_sensor_dt_str": latest_sensor_dt_str,
         "avail_dates": avail_dates,
-        "decimals": 2,
+        "decimals": 3,
         "warn_level": float(warn_level),
         "crit_level": float(crit_level),
         "predicted_peak": predicted_peak,
         "time_peak_display": time_peak_display,
-        "delay_minutes": delay_minutes,
-        "delay_gap_start": delay_gap_start,
-        "delay_gap_end": delay_gap_end,
-        "nowcast_180": nowcast_180,
-        "time_180_str": time_180_str,
         "m1_label": m1_label,
         "m1_val": m1_val,
         "m1_sub": m1_sub,
         "m2_label": f"พยากรณ์ระดับน้ำสูงสุด ({peak_time_hhmm} น.)",
-        "m2_val": f"{predicted_peak:.2f} ม.",
+        "m2_val": f"{predicted_peak:.3f} ม.",
         "m2_sub": f"วันที่ {thai_date_display} (รอบที่ {peak_round})",
-        "m3_label": m3_label,
-        "m3_val": m3_val,
-        "m3_sub": m3_sub,
-        "m4_label": "เกณฑ์วิกฤต (Critical)",
-        "m4_val": f"{crit_level:.2f} ม.",
-        "m4_sub": f"เฝ้าระวัง {warn_level:.2f} ม.",
+        "m3_label": "มวลน้ำส่วนเพิ่ม (Surge Anomaly)",
+        "m3_val": f"{surge_diff:+.3f} ม.",
+        "m3_sub": f"เทียบฐานดาราศาสตร์ {astro_peak:.2f} ม.",
+        "m4_label": "ส่วนต่างเกณฑ์วิกฤต",
+        "m4_val": f"{predicted_peak - crit_level:+.3f} ม.",
+        "m4_sub": f"เกณฑ์วิกฤต {crit_level:.2f} ม.",
         "alert_type": alert_type,
         "alert_msg": alert_msg,
-        "chart_title": f"Ko Si Chang Tide Surge Forecast | {full_times_301[0]} → Peak {peak_time_hhmm}",
-        "y_title": "ระดับน้ำ (m MSL)",
-        "harmonic_vals": h_curve_all.tolist(),
+        "chart_title": f"Bang Pla Soi 300-Minute Tide Forecast | Date: {selected_date} ({thai_date_display}) | Peak: {peak_time_hhmm}",
+        "y_title": "ระดับน้ำ (Meters)",
+        "harmonic_vals": h_astro.tolist(),
         "actual_map": {str(k): v for k, v in actual_map.items()},
         "forecast_map": {str(k): v for k, v in forecast_map.items()},
         "dates_301": dates_301,
         "times_301": full_times_301,
         "short_times_301": full_times_301,
     }
-    return payload_ksc, None
+    return payload_bps, None
 
 
-def auto_refresh_kosichang_from_api(df_tide_table, params_override=None):
-    """
-    ดึงข้อมูลสดจาก API สถานีเกาะสีชังโดยตรง คำนวณพยากรณ์ และเผยแพร่อัตโนมัติทุกครั้งที่เปิดหน้าเว็บ
-    """
+def auto_refresh_bangplasoi_from_api(df_tide_table, params_override=None):
+    """ดึงข้อมูลสดจาก API สถานีบางปลาสร้อย คำนวณพยากรณ์ และเผยแพร่อัตโนมัติ"""
     raw_df = None
     source_desc = ""
     api_error_msg = ""
 
-    api_url, api_token = load_kosichang_api_config()
+    api_url, api_token = load_bangplasoi_api_config()
     api_configured = bool(api_url and api_url.strip())
 
     if api_configured:
         try:
-            raw_df, used_note = fetch_kosichang_api_raw_df(
-                api_url, api_token=api_token, fallback_urls=(DEFAULT_KSC_DETAIL_URL,)
-            )
-            source_desc = f"ดึงข้อมูลสดจาก API อัตโนมัติ{used_note}"
+            raw_df = fetch_bangplasoi_api_raw_df(api_url, api_token=api_token)
+            source_desc = "ดึงข้อมูลสดจาก API อัตโนมัติ"
         except Exception as e:
             raw_df = None
             api_error_msg = f"เชื่อมต่อ API ไม่สำเร็จ ({e})"
 
     # หาก API ยังไม่มีข้อมูลหรือเชื่อมต่อไม่ได้ชั่วคราว ให้ค้นหาไฟล์ข้อมูลล่าสุดในโปรเจกต์เป็นตัวสำรอง
     if raw_df is None or raw_df.empty:
-        local_path, local_df = discover_local_kosichang_file()
+        local_path, local_df = discover_local_bangplasoi_file()
         if local_df is not None:
             raw_df = local_df
             source_desc = f"ซิงก์ไฟล์สำรองอัตโนมัติ ({os.path.basename(local_path)})"
 
     p = params_override or {}
-    payload, _ = build_kosichang_forecast_payload(
+    payload, _ = build_bangplasoi_forecast_payload(
         raw_df=raw_df,
         df_tide_table=df_tide_table,
         selected_date=None,
-        H0_base=p.get("H0_base", 1.85),
-        A_base=p.get("A_base", 0.80),
-        T_half=p.get("T_half", 360.0),
-        warn_level=p.get("warn_level", 4.15),
-        crit_level=p.get("crit_level", 4.35),
+        H0_base=p.get("H0_base", 0.92),
+        A_base=p.get("A_base", 0.84),
+        warn_level=p.get("warn_level", 1.86),
+        crit_level=p.get("crit_level", 1.97),
         source_desc=source_desc or (api_error_msg if api_error_msg else "ตารางน้ำขึ้น-น้ำลงประจำวัน"),
         force_current_day=True,
         api_configured=api_configured,
@@ -1050,7 +914,7 @@ def auto_refresh_kosichang_from_api(df_tide_table, params_override=None):
 
     if payload is not None and not payload.get("has_live_data") and api_error_msg:
         published_all = load_all_published_forecasts()
-        cached_today = published_all.get("kosichang")
+        cached_today = published_all.get("bangplasoi")
         if (
             cached_today
             and cached_today.get("date_label") == payload.get("date_label")
@@ -1067,11 +931,11 @@ def auto_refresh_kosichang_from_api(df_tide_table, params_override=None):
         return payload
 
     published_all = load_all_published_forecasts()
-    return published_all.get("kosichang")
+    return published_all.get("bangplasoi")
 
 
 # ==============================================================================
-# 5. ฟังก์ชันวาดกราฟ Altair และตารางรายนาทีสถานีเกาะสีชัง
+# 5. ฟังก์ชันวาดกราฟ Altair และตารางรายนาที
 # ==============================================================================
 def render_forecast_chart(
     chart_title,
@@ -1086,9 +950,7 @@ def render_forecast_chart(
     crit_level,
     predicted_peak,
     peak_time_display,
-    decimals=2,
-    delay_gap_start=None,
-    delay_gap_end=None,
+    decimals=3,
 ):
     t_all = np.arange(0, 301, 1)
     fmt_str = f"{{:.{decimals}f}}"
@@ -1137,17 +999,6 @@ def render_forecast_chart(
 
     bg1 = alt.Chart(phase_df.iloc[[0]]).mark_rect(opacity=0.14, color="#87CEEB").encode(x="x0:Q", x2="x1:Q")
     bg2 = alt.Chart(phase_df.iloc[[1]]).mark_rect(opacity=0.14, color="#FA8072").encode(x="x0:Q", x2="x1:Q")
-
-    layers = [bg1, bg2]
-
-    if (
-        delay_gap_start is not None
-        and delay_gap_end is not None
-        and int(delay_gap_end) > int(delay_gap_start)
-    ):
-        gap_df = pd.DataFrame([{"gx0": int(delay_gap_start), "gx1": int(delay_gap_end)}])
-        bg_gap = alt.Chart(gap_df).mark_rect(opacity=0.25, color="#F9E79F").encode(x="gx0:Q", x2="gx1:Q")
-        layers.append(bg_gap)
 
     main_lines = (
         alt.Chart(lines_long)
@@ -1254,8 +1105,9 @@ def render_forecast_chart(
         )
     )
 
-    layers.extend([main_lines, actual_dots, thresh_rules, hover_rule, hover_points, peak_point])
-    final_chart = alt.layer(*layers).properties(
+    final_chart = alt.layer(
+        bg1, bg2, main_lines, actual_dots, thresh_rules, hover_rule, hover_points, peak_point
+    ).properties(
         height=450,
         title=chart_title,
     )
@@ -1271,8 +1123,6 @@ def render_data_table_and_download(
     crit_level,
     decimals,
     csv_filename,
-    delay_gap_start=None,
-    delay_gap_end=None,
 ):
     fmt_v = f"{{:.{decimals}f}}"
     rows_tbl, eval_lvls = [], []
@@ -1288,14 +1138,6 @@ def render_data_table_and_download(
             st_txt = "เกณฑ์เฝ้าระวัง"
         else:
             st_txt = "ปกติ"
-
-        if (
-            delay_gap_start is not None
-            and delay_gap_end is not None
-            and int(delay_gap_start) < m <= int(delay_gap_end)
-            and np.isnan(act_v)
-        ):
-            st_txt = f"{st_txt} (ชดเชยช่วงดีเลย์)"
 
         rows_tbl.append(
             {
@@ -1328,9 +1170,9 @@ def render_data_table_and_download(
     )
 
 
-def render_kosichang_dashboard_body(pub_data):
-    """แสดงผล Dashboard (แถบสถานะ การ์ดสรุป แจ้งเตือน กราฟ และตาราง) ของสถานีเกาะสีชัง"""
-    decimals = pub_data.get("decimals", 2)
+def render_bangplasoi_dashboard_body(pub_data):
+    """แสดงผล Dashboard (แถบสถานะ การ์ดสรุป แจ้งเตือน กราฟ และตาราง) ของสถานีบางปลาสร้อย"""
+    decimals = pub_data.get("decimals", 3)
     warn_level = float(pub_data["warn_level"])
     crit_level = float(pub_data["crit_level"])
     predicted_peak = float(pub_data["predicted_peak"])
@@ -1344,35 +1186,32 @@ def render_kosichang_dashboard_body(pub_data):
             f"อัปเดตเมื่อ: {pub_data.get('published_at', '-')}"
         )
     with col_btn:
-        if st.button("🔄 รีเฟรชข้อมูลล่าสุด", key="btn_refresh_kosichang", use_container_width=True):
-            fetch_kosichang_api_raw_df.clear()
+        if st.button("🔄 รีเฟรชข้อมูลล่าสุด", key="btn_refresh_bangplasoi", use_container_width=True):
+            fetch_bangplasoi_api_raw_df.clear()
             st.rerun()
 
     if pub_data.get("api_error_msg"):
         st.warning(f"⚠️ แจ้งเตือนการเชื่อมต่อ API: {pub_data['api_error_msg']} (ระบบกำลังใช้ข้อมูลสำรองหรือเส้นฐานประจำวัน)")
 
-    if pub_data.get("has_live_data") and int(pub_data.get("delay_minutes", 0)) > 0:
-        d_mins = int(pub_data["delay_minutes"])
-        t_last_idx = pub_data.get("delay_gap_start", "-")
-        nowcast_v = pub_data.get("nowcast_180", 0.0)
-        t_180_s = pub_data.get("time_180_str", "-")
-        st.info(
-            f"⏱️ **ตรวจพบข้อมูลเกาะสีชังดีเลย์ {d_mins} นาที** (ข้อมูลล่าสุดถึงนาทีที่ {t_last_idx}) — "
-            f"ระบบคำนวณชดเชยช่วงที่ขาดหายและประเมินระดับน้ำ ณ เวลาเริ่มพยากรณ์ (นาทีที่ 180 / {t_180_s}) "
-            f"อยู่ที่ **{nowcast_v:.2f} ม.** ก่อนพยากรณ์ต่อเนื่องสู่จุดสูงสุด **{predicted_peak:.2f} ม.** ({time_peak_display})"
-        )
-    elif not pub_data.get("has_live_data", True):
+    if not pub_data.get("has_live_data", True):
+        api_configured = pub_data.get("api_configured", True)
         cycle_win = pub_data.get("cycle_window_str", "-")
         latest_dt_s = pub_data.get("latest_sensor_dt_str")
-        extra_note = (
-            f" | ข้อมูลล่าสุดที่มีใน API คือเวลา **{latest_dt_s}**"
-            if latest_dt_s
-            else ""
-        )
-        st.info(
-            f"ℹ️ **กำลังแสดงผลพยากรณ์ฐานประจำวันปัจจุบัน ({thai_d_lbl})** โดยใช้รอบเวลาจุดสูงสุดจาก `tide_table.csv` "
-            f"ร่วมกับเส้นฐานฮาร์มอนิก เนื่องจากไม่พบข้อมูลตรวจวัดสดในกรอบรอบปัจจุบัน (**{cycle_win}**){extra_note}"
-        )
+        if not api_configured:
+            st.info(
+                f"ℹ️ **ยังไม่ได้ตั้งค่าลิงก์ API ของสถานีนี้** — ระบบกำลังแสดงผลพยากรณ์ฐานประจำวันปัจจุบัน ({thai_d_lbl}) "
+                f"จาก `tide_table.csv` ร่วมกับเส้นฐานฮาร์มอนิก (เจ้าหน้าที่สามารถตั้งค่า API URL หรืออัปโหลดไฟล์ CSV ได้ที่เมนู **🔐 สำหรับเจ้าหน้าที่** ด้านซ้าย)"
+            )
+        else:
+            extra_note = (
+                f" | ข้อมูลล่าสุดที่มีใน API คือเวลา **{latest_dt_s}**"
+                if latest_dt_s
+                else ""
+            )
+            st.info(
+                f"ℹ️ **กำลังแสดงผลพยากรณ์ฐานประจำวันปัจจุบัน ({thai_d_lbl})** โดยใช้รอบเวลาจุดสูงสุดจาก `tide_table.csv` "
+                f"ร่วมกับเส้นฐานฮาร์มอนิก เนื่องจากไม่พบข้อมูลตรวจวัดสดในกรอบรอบปัจจุบัน (**{cycle_win}**){extra_note}"
+            )
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(pub_data["m1_label"], pub_data["m1_val"], pub_data["m1_sub"])
@@ -1410,8 +1249,6 @@ def render_kosichang_dashboard_body(pub_data):
         predicted_peak=predicted_peak,
         peak_time_display=time_peak_display,
         decimals=decimals,
-        delay_gap_start=pub_data.get("delay_gap_start"),
-        delay_gap_end=pub_data.get("delay_gap_end"),
     )
 
     st.subheader("📋 ตารางเวลาและระดับน้ำพยากรณ์รายนาที")
@@ -1423,9 +1260,7 @@ def render_kosichang_dashboard_body(pub_data):
         warn_level=warn_level,
         crit_level=crit_level,
         decimals=decimals,
-        csv_filename=f"tide_forecast_kosichang_{pub_data.get('date_label', 'latest')}.csv",
-        delay_gap_start=pub_data.get("delay_gap_start"),
-        delay_gap_end=pub_data.get("delay_gap_end"),
+        csv_filename=f"tide_forecast_bangplasoi_{pub_data.get('date_label', 'latest')}.csv",
     )
 
 
@@ -1460,123 +1295,106 @@ is_staff = st.session_state["is_staff"]
 df_tide_table = load_tide_table("tide_table.csv")
 
 # ==============================================================================
-# 7. ส่วนหัวเว็บ & การทำงานของสถานีเกาะสีชัง (เกาะขามใหญ่)
+# 7. ส่วนหัวเว็บ & การทำงานของสถานีตำบลบางปลาสร้อย
 # ==============================================================================
-st.title("🏝️ ระบบติดตามและพยากรณ์ระดับน้ำทะเลหนุนล่วงหน้า — สถานีเกาะสีชัง")
+st.title("🌊 ระบบติดตามและพยากรณ์ระดับน้ำทะเลหนุนล่วงหน้า — สถานีตำบลบางปลาสร้อย")
 st.divider()
 
-params_ksc = {}
+params_bps = {}
 if is_staff:
-    st.sidebar.header("⚙️ พารามิเตอร์เกาะสีชัง")
-    params_ksc["H0_base"] = st.sidebar.number_input("ระดับน้ำเฉลี่ยฐาน H₀ (ม.)", value=1.85, step=0.05, format="%.2f")
-    params_ksc["A_base"] = st.sidebar.number_input("แอมพลิจูดฐาน A (ม.)", value=0.80, step=0.02, format="%.2f")
-    params_ksc["T_half"] = st.sidebar.number_input("คาบเวลาน้ำขึ้น T/2 (นาที)", value=360.0, step=10.0, format="%.0f")
-    params_ksc["warn_level"] = st.sidebar.number_input("เกณฑ์เฝ้าระวัง (Warning, ม.)", value=4.15, step=0.05, format="%.2f")
-    params_ksc["crit_level"] = st.sidebar.number_input("เกณฑ์วิกฤต (Critical, ม.)", value=4.35, step=0.05, format="%.2f")
+    st.sidebar.header("⚙️ พารามิเตอร์ตำบลบางปลาสร้อย")
+    params_bps["H0_base"] = st.sidebar.number_input("ค่าฐาน H₀ บางปลาสร้อย (ม.)", value=0.92, step=0.01, format="%.2f")
+    params_bps["A_base"] = st.sidebar.number_input("แอมพลิจูดฐาน A บางปลาสร้อย (ม.)", value=0.84, step=0.01, format="%.2f")
+    params_bps["warn_level"] = st.sidebar.number_input("เกณฑ์เฝ้าระวัง (Warning, ม.)", value=1.86, step=0.05, format="%.2f")
+    params_bps["crit_level"] = st.sidebar.number_input("เกณฑ์วิกฤต (Critical, ม.)", value=1.97, step=0.05, format="%.2f")
 
-# 1) ดึงข้อมูลสดจาก API สถานีเกาะสีชังโดยตรง (พร้อมสลับไป /detail/29 อัตโนมัติหาก /graph/30 ขัดข้อง)
-pub_ksc = auto_refresh_kosichang_from_api(df_tide_table, params_override=params_ksc)
+# 1) ดึงข้อมูลสดจาก API ตำบลบางปลาสร้อยอัตโนมัติเป็นค่าหลัก
+pub_bps = auto_refresh_bangplasoi_from_api(df_tide_table, params_override=params_bps)
 
 # 2) เครื่องมือสำหรับเจ้าหน้าที่: ตั้งค่า API URL และฟังก์ชันเสริมอัปโหลดไฟล์ CSV เอง
 if is_staff:
     with st.container(border=True):
-        st.markdown("#### 🛠️ เครื่องมือเจ้าหน้าที่ — สถานีเกาะสีชัง (เกาะขามใหญ่)")
-        ksc_mode = st.radio(
+        st.markdown("#### 🛠️ เครื่องมือเจ้าหน้าที่ — สถานีตำบลบางปลาสร้อย")
+        bps_mode = st.radio(
             "เลือกแหล่งข้อมูลที่ใช้คำนวณและแสดงผล:",
             [
-                "🌐 ดึงข้อมูลระดับน้ำอัตโนมัติจาก API เกาะสีชังโดยตรง (ค่าเริ่มต้น)",
+                "🌐 ดึงข้อมูลระดับน้ำอัตโนมัติจาก API สถานีโดยตรง (ค่าเริ่มต้น)",
                 "📂 ฟังก์ชันเสริม: อัปโหลดไฟล์ระดับน้ำ CSV / Excel ด้วยตนเอง",
             ],
             horizontal=True,
-            key="ksc_data_mode",
+            key="bps_data_mode",
         )
 
-        with st.expander("🔗 ตั้งค่าลิงก์ API สถานีเกาะสีชัง (ค่าเริ่มต้นพอร์ต :3002)", expanded=False):
-            cur_ksc_url, cur_ksc_tok = load_kosichang_api_config()
-            new_ksc_url = st.text_input(
-                "API Endpoint URL สถานีเกาะสีชัง",
-                value=cur_ksc_url,
-                key="input_ksc_api_url",
+        cur_bps_url, cur_bps_tok = load_bangplasoi_api_config()
+        with st.expander(
+            "🔗 ตั้งค่าลิงก์ API สถานีตำบลบางปลาสร้อย (JSON / CSV Export URL)",
+            expanded=(not bool(cur_bps_url)),
+        ):
+            new_bps_url = st.text_input(
+                "API Endpoint URL สถานีตำบลบางปลาสร้อย",
+                value=cur_bps_url,
+                placeholder="เช่น http://119.59.118.223/api/... หรือลิงก์ CSV / Google Sheets",
+                key="input_bps_api_url",
             )
-            new_ksc_tok = st.text_input(
+            new_bps_tok = st.text_input(
                 "API Token / Bearer Key (ถ้ามี)",
-                value=cur_ksc_tok,
+                value=cur_bps_tok,
                 type="password",
-                key="input_ksc_api_tok",
+                key="input_bps_api_tok",
             )
-            col_s1, col_s2 = st.columns(2)
-            with col_s1:
-                if st.button("💾 บันทึกลิงก์ API และดึงข้อมูลสดทันที", key="save_ksc_api_btn", use_container_width=True):
-                    save_kosichang_api_config(new_ksc_url, new_ksc_tok)
-                    fetch_kosichang_api_raw_df.clear()
-                    st.rerun()
-            with col_s2:
-                if st.button("↩️ คืนค่า API มาตรฐานเกาะสีชัง (:3002)", key="reset_ksc_api_btn", use_container_width=True):
-                    save_kosichang_api_config(DEFAULT_KSC_API_URL, "")
-                    fetch_kosichang_api_raw_df.clear()
-                    st.rerun()
+            if st.button("💾 บันทึกลิงก์ API และดึงข้อมูลสดทันที", key="save_bps_api_btn", use_container_width=True):
+                save_bangplasoi_api_config(new_bps_url, new_bps_tok)
+                fetch_bangplasoi_api_raw_df.clear()
+                st.rerun()
 
-        if ksc_mode.startswith("📂"):
-            uploaded_ksc = st.file_uploader(
-                "อัปโหลดไฟล์ระดับน้ำสถานีเกาะสีชัง / เกาะขาม (.csv / .xlsx)",
+        if bps_mode.startswith("📂"):
+            uploaded_bps = st.file_uploader(
+                "อัปโหลดไฟล์ระดับน้ำสถานีตำบลบางปลาสร้อย (.csv / .xlsx)",
                 type=["csv", "xlsx", "xls"],
-                key="staff_uploader_ksc",
+                key="staff_uploader_bps",
             )
-            if uploaded_ksc is not None:
-                raw_up_ksc = load_uploaded_file(uploaded_ksc).dropna(how="all").copy()
-                parsed_up_ksc = extract_sensor_timeseries_df(raw_up_ksc, default_unit="m")
-                avail_d_ksc = (
-                    sorted(parsed_up_ksc["dt"].dt.strftime("%Y-%m-%d").unique().tolist())
-                    if parsed_up_ksc is not None and not parsed_up_ksc.empty
+            if uploaded_bps is not None:
+                raw_up_df = load_uploaded_file(uploaded_bps).dropna(how="all").copy()
+                parsed_up = extract_sensor_timeseries_df(raw_up_df, default_unit="auto")
+                avail_d = (
+                    sorted(parsed_up["dt"].dt.strftime("%Y-%m-%d").unique().tolist())
+                    if parsed_up is not None and not parsed_up.empty
                     else []
                 )
                 today_th = now_thailand().strftime("%Y-%m-%d")
-                detected_from_fn = extract_date_from_text(uploaded_ksc.name)
-                date_choices_ksc = [f"วันปัจจุบัน ({today_th})"]
-                if detected_from_fn and detected_from_fn != today_th:
-                    date_choices_ksc.append(detected_from_fn)
-                for d_item in avail_d_ksc:
-                    if d_item not in date_choices_ksc and d_item != today_th:
-                        date_choices_ksc.append(d_item)
+                date_choices = [f"วันปัจจุบัน ({today_th})"] + avail_d
+                sel_choice = st.selectbox("เลือกวันที่พยากรณ์จากไฟล์", date_choices, index=0, key="bps_csv_date_sel")
+                sel_d = today_th if sel_choice.startswith("วันปัจจุบัน") else sel_choice
 
-                sel_choice_ksc = st.selectbox(
-                    "เลือกวันที่พยากรณ์จากไฟล์",
-                    date_choices_ksc,
-                    index=1 if len(date_choices_ksc) > 1 and detected_from_fn else 0,
-                    key="ksc_csv_date_sel",
-                )
-                sel_d_ksc = today_th if sel_choice_ksc.startswith("วันปัจจุบัน") else sel_choice_ksc
-
-                new_payload_ksc, err_msg_ksc = build_kosichang_forecast_payload(
-                    raw_df=raw_up_ksc,
+                new_payload, err_msg = build_bangplasoi_forecast_payload(
+                    raw_df=raw_up_df,
                     df_tide_table=df_tide_table,
-                    selected_date=sel_d_ksc,
-                    H0_base=params_ksc.get("H0_base", 1.85),
-                    A_base=params_ksc.get("A_base", 0.80),
-                    T_half=params_ksc.get("T_half", 360.0),
-                    warn_level=params_ksc.get("warn_level", 4.15),
-                    crit_level=params_ksc.get("crit_level", 4.35),
-                    source_desc=f"อัปโหลดไฟล์ CSV โดยเจ้าหน้าที่ ({uploaded_ksc.name})",
-                    force_current_day=(sel_d_ksc == today_th),
+                    selected_date=sel_d,
+                    H0_base=params_bps.get("H0_base", 0.92),
+                    A_base=params_bps.get("A_base", 0.84),
+                    warn_level=params_bps.get("warn_level", 1.86),
+                    crit_level=params_bps.get("crit_level", 1.97),
+                    source_desc=f"อัปโหลดไฟล์ CSV โดยเจ้าหน้าที่ ({uploaded_bps.name})",
+                    force_current_day=(sel_d == today_th),
                     api_configured=True,
                 )
-                if err_msg_ksc:
-                    st.error(err_msg_ksc)
-                elif new_payload_ksc is not None:
-                    pub_ksc = new_payload_ksc
+                if err_msg:
+                    st.error(err_msg)
+                elif new_payload is not None:
+                    pub_bps = new_payload
                     if st.button(
                         "📤 เผยแพร่ผลจากไฟล์อัปโหลดนี้ขึ้นหน้าเว็บสาธารณะ",
                         type="primary",
-                        key="pub_ksc_csv_btn",
+                        key="pub_bps_csv_btn",
                         use_container_width=True,
                     ):
-                        ok, msg = save_published_forecast(pub_ksc, force_github=True)
+                        ok, msg = save_published_forecast(pub_bps, force_github=True)
                         st.success(msg) if ok else st.warning(msg)
             else:
-                st.info("👆 กรุณาเลือกไฟล์ `.csv` หรือ `.xlsx` ของสถานีเกาะสีชังด้านบน (ระหว่างรอไฟล์ ระบบแสดงผลจาก API อัตโนมัติอยู่ด้านล่าง)")
+                st.info("👆 กรุณาเลือกไฟล์ `.csv` หรือ `.xlsx` ของสถานีตำบลบางปลาสร้อยด้านบน (ระหว่างรอไฟล์ ระบบแสดงผลจาก API อัตโนมัติอยู่ด้านล่าง)")
 
-if not pub_ksc:
-    st.warning("⏳ ไม่พบข้อมูลสำหรับ **สถานีเกาะสีชัง**")
+if not pub_bps:
+    st.warning("⏳ ไม่พบข้อมูลสำหรับ **สถานีตำบลบางปลาสร้อย**")
     st.stop()
 
-render_kosichang_dashboard_body(pub_ksc)
+render_bangplasoi_dashboard_body(pub_bps)
