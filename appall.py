@@ -620,27 +620,28 @@ def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
     dt_col = find_matching_column(
         df_clean.columns,
         "วัน-เวลา",
-        ["วัน-เวลา", "timestamp", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
-    )
-    wl_col = find_matching_column(
-        df_clean.columns,
-        "ระดับน้ำ (ม.)",
-        ["ระดับน้ำ (ม.)", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "level", "actual", "wl"],
+        ["timestamp", "วัน-เวลา", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
     )
 
-    if dt_col is not None:
-        df_clean["dt"] = df_clean[dt_col].apply(parse_thai_or_iso_datetime)
-    else:
-        d_only = find_matching_column(df_clean.columns, "วันที่", ["วันที่", "date"])
-        t_only = find_matching_column(df_clean.columns, "เวลา", ["เวลา", "time"])
-        if d_only is not None and t_only is not None:
-            combined = df_clean[d_only].astype(str).str.strip() + " " + df_clean[t_only].astype(str).str.strip()
-            df_clean["dt"] = combined.apply(parse_thai_or_iso_datetime)
-        else:
-            return None
+    # 1. ค้นหาคอลัมน์ระดับน้ำจริงก่อนเสมอ (ป้องกันไม่ให้ไปหยิบ measure_level หรือ ref_level)
+    wl_col = None
+    priority_wl_keys = ["water_level", "ระดับน้ำ (ม.)", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "actual", "wl"]
+    exclude_wl_keys = ["measure_level", "ref_level", "reference"]
+
+    clean_cols = {str(c).strip().lower(): c for c in df_clean.columns}
+    for key in priority_wl_keys:
+        if key in clean_cols:
+            wl_col = clean_cols[key]
+            break
 
     if wl_col is None:
-        return None
+        for col in df_clean.columns:
+            c_low = str(col).strip().lower()
+            if any(ex in c_low for ex in exclude_wl_keys):
+                continue
+            if any(kw in c_low for kw in ["water_level", "ระดับน้ำ", "water", "actual", "wl", "level"]):
+                wl_col = col
+                break
 
     df_clean = df_clean[df_clean["dt"].notna()].sort_values("dt").reset_index(drop=True)
     if df_clean.empty:
