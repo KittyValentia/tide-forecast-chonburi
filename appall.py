@@ -7,7 +7,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 
@@ -128,18 +128,36 @@ def load_all_published_forecasts():
     return {}
 
 
+def make_json_safe(obj):
+    """แปลงข้อมูลจาก Pandas / NumPy / Datetime ให้เป็นชนิดพื้นฐานที่ json.dumps รองรับ 100%"""
+    if obj is None or obj is pd.NA or obj is pd.NaT:
+        return None
+    if isinstance(obj, dict):
+        return {str(k): make_json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set, np.ndarray, pd.Series)):
+        return [make_json_safe(v) for v in obj]
+    if isinstance(obj, (pd.Timestamp, datetime, date)):
+        return None if pd.isna(obj) else obj.isoformat()
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float):
+        return None if (np.isnan(obj) or np.isinf(obj)) else obj
+    if isinstance(obj, (str, int, bool)):
+        return obj
+    return str(obj)
+
+
 def compute_payload_signature(payload_dict):
     """สร้างลายนิ้วมือข้อมูลสำคัญ เพื่อตรวจสอบว่าผลพยากรณ์มีการเปลี่ยนแปลงจริงหรือไม่"""
-    key_fields = {
+    key_fields = make_json_safe({
         "date_label": payload_dict.get("date_label"),
         "peak_time": payload_dict.get("time_peak_display"),
         "m1_val": payload_dict.get("m1_val"),
         "m1_sub": payload_dict.get("m1_sub"),
         "m2_val": payload_dict.get("m2_val"),
         "alert_type": payload_dict.get("alert_type"),
-        "has_live_data": payload_dict.get("has_live_data"),
-    }
-    raw = json.dumps(key_fields, sort_keys=True, ensure_ascii=False)
+    })
+    raw = json.dumps(key_fields, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -147,13 +165,14 @@ def save_published_forecast(station_key, payload_dict, force_github=False):
     """บันทึกผลพยากรณ์ล่าสุดลงไฟล์กลาง และซิงก์ขึ้น GitHub อัตโนมัติ"""
     all_data = load_all_published_forecasts()
     existing_station = all_data.get(station_key, {})
-    new_sig = compute_payload_signature(payload_dict)
+    safe_payload = make_json_safe(payload_dict)
+    new_sig = compute_payload_signature(safe_payload)
     old_sig = existing_station.get("_sig", "")
 
-    payload_to_save = dict(payload_dict)
+    payload_to_save = dict(safe_payload)
     payload_to_save["_sig"] = new_sig
     all_data[station_key] = payload_to_save
-    json_str = json.dumps(all_data, ensure_ascii=False, indent=2)
+    json_str = json.dumps(all_data, ensure_ascii=False, indent=2, default=str)
 
     with open(PUBLISH_FILE, "w", encoding="utf-8") as f:
         f.write(json_str)
