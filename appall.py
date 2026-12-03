@@ -472,12 +472,12 @@ def parse_thai_or_iso_datetime(val):
 
 def normalize_header_if_needed(df):
     cols_joined = " ".join(str(c) for c in df.columns)
-    if any(k in cols_joined for k in ("ระดับน้ำจริง", "Actual", "ระดับน้ำตรวจวัด", "วัน-เวลา", "timestamp", "Water", "water_level")):
+    if any(k in cols_joined for k in ("ระดับน้ำจริง", "Actual", "ระดับน้ำตรวจวัด", "วัน-เวลา", "timestamp", "Water", "water_level", "watet_level")):
         return df
     for r_idx in range(min(10, len(df))):
         row_vals = [str(v).strip() for v in df.iloc[r_idx].tolist()]
         row_joined = " ".join(row_vals)
-        if any(k in row_joined for k in ("ระดับน้ำจริง", "Actual", "ระดับน้ำตรวจวัด", "วัน-เวลา", "timestamp", "Water", "water_level")):
+        if any(k in row_joined for k in ("ระดับน้ำจริง", "Actual", "ระดับน้ำตรวจวัด", "วัน-เวลา", "timestamp", "Water", "water_level", "watet_level")):
             new_cols = [v if v and v.lower() != "nan" else f"Unnamed: {i}" for i, v in enumerate(row_vals)]
             df_new = df.iloc[r_idx + 1 :].copy().reset_index(drop=True)
             df_new.columns = new_cols
@@ -568,6 +568,10 @@ def parse_telemetry_json_to_df(payload):
             if isinstance(payload.get(list_key), list) and len(payload[list_key]) > 0:
                 return normalize_header_if_needed(pd.DataFrame(payload[list_key]))
 
+        # รองรับกรณี API ส่งกลับเป็น JSON Object จุดล่าสุดเพียงรายการเดียว
+        if any(k in payload for k in ("water_level", "watet_level", "ระดับน้ำ", "wl")):
+            return normalize_header_if_needed(pd.DataFrame([payload]))
+
     elif isinstance(payload, list) and len(payload) > 0:
         return normalize_header_if_needed(pd.DataFrame(payload))
 
@@ -611,8 +615,8 @@ def fetch_bangplasoi_api_raw_df(url, api_token=""):
         raise ConnectionError(f"{type(e).__name__}: {e}")
 
 
-def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
-    """แยกคอลัมน์วัน-เวลา และระดับน้ำ (หน่วยเมตร) จากทั้งข้อมูล API และไฟล์ CSV"""
+def extract_sensor_timeseries_df(raw_df, default_unit="cm"):
+    """แยกคอลัมน์วัน-เวลา และระดับน้ำ (แปลงหน่วย ซม. -> ม. อัตโนมัติ) จากทั้งข้อมูล API และไฟล์ CSV"""
     if raw_df is None or raw_df.empty:
         return None
     df_clean = raw_df.dropna(how="all").copy()
@@ -620,12 +624,22 @@ def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
     dt_col = find_matching_column(
         df_clean.columns,
         "วัน-เวลา",
-        ["timestamp", "วัน-เวลา", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
+        ["วัน-เวลา", "timestamp", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
     )
-
-    # เลือกคอลัมน์ water_level ก่อนเสมอ (ตัด measure_level / ref_level ออก)
+    # 1. ค้นหาคอลัมน์ระดับน้ำจริงก่อนเสมอ (ป้องกันไม่ให้ไปหยิบ measure_level หรือ ref_level)
     wl_col = None
-    priority_wl_keys = ["water_level", "ระดับน้ำตรวจวัด (cm)", "ระดับน้ำ (ม.)", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "actual", "wl"]
+    priority_wl_keys = [
+        "water_level",
+        "watet_level",
+        "ระดับน้ำตรวจวัด (cm)",
+        "ระดับน้ำ (ม.)",
+        "ระดับน้ำตรวจวัด",
+        "ระดับน้ำจริง",
+        "ระดับน้ำ",
+        "water",
+        "actual",
+        "wl",
+    ]
     exclude_wl_keys = ["measure_level", "ref_level", "reference"]
 
     clean_cols = {str(c).strip().lower(): c for c in df_clean.columns}
@@ -639,7 +653,7 @@ def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
             c_low = str(col).strip().lower()
             if any(ex in c_low for ex in exclude_wl_keys):
                 continue
-            if any(kw in c_low for kw in ["water_level", "ระดับน้ำ", "water", "actual", "wl", "level"]):
+            if any(kw in c_low for kw in ["water_level", "watet_level", "ระดับน้ำ", "water", "actual", "wl", "level"]):
                 wl_col = col
                 break
 
@@ -664,13 +678,15 @@ def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
     wl_num = pd.to_numeric(df_clean[wl_col], errors="coerce")
     wl_header_low = str(wl_col).strip().lower()
 
-    # แปลงหน่วย ซม. -> ม. ทันทีเมื่อ default_unit=="cm" หรือคอลัมน์ชื่อ water_level / มี (cm)
-    if default_unit == "m" or "(m)" in wl_header_low or "(ม.)" in wl_header_low or "msl" in wl_header_low:
+    # ตรวจสอบหน่วยเมตรที่ระบุชัดเจนในชื่อคอลัมน์ก่อน (เช่น เทมเพลตที่ระบุหน่วย ม. หรือ m MSL)
+    if default_unit == "m" or any(u in wl_header_low for u in ("(m)", " m)", "(ม.)", " ม.)", "msl", "meters", "เมตร")):
         df_clean["wl_m"] = wl_num
+    # บังคับแปลง ซม. -> ม. (หาร 100) สำหรับคีย์ water_level ของ API บางปลาสร้อย และไฟล์หน่วย cm
     elif (
         default_unit == "cm"
-        or wl_header_low in ("water_level", "water_level_cm")
+        or wl_header_low in ("water_level", "watet_level", "water_level_cm")
         or "(cm)" in wl_header_low
+        or " cm)" in wl_header_low
         or "ซม" in wl_header_low
         or "_cm" in wl_header_low
     ):
@@ -699,7 +715,7 @@ def discover_local_bangplasoi_file():
         try:
             with open(path, "rb") as f:
                 df_test = read_dataframe_from_bytes(f.read(), path)
-            parsed_df = extract_sensor_timeseries_df(df_test, default_unit="auto")
+            parsed_df = extract_sensor_timeseries_df(df_test, default_unit="cm")
             if parsed_df is not None and len(parsed_df) > 0:
                 return path, df_test
         except Exception:
@@ -725,7 +741,6 @@ def build_bangplasoi_forecast_payload(
     now_th = now_thailand()
     today_str = now_th.strftime("%Y-%m-%d")
 
-    df_clean = extract_sensor_timeseries_df(if raw_df is not None and not raw_df.empty:
     df_clean = extract_sensor_timeseries_df(raw_df, default_unit="cm") if raw_df is not None else None
     avail_dates = (
         sorted(df_clean["dt"].dt.strftime("%Y-%m-%d").unique().tolist())
@@ -1364,7 +1379,7 @@ if is_staff:
             )
             if uploaded_bps is not None:
                 raw_up_df = load_uploaded_file(uploaded_bps).dropna(how="all").copy()
-                parsed_up = extract_sensor_timeseries_df(raw_up_df, default_unit="auto")
+                parsed_up = extract_sensor_timeseries_df(raw_up_df, default_unit="cm")
                 avail_d = (
                     sorted(parsed_up["dt"].dt.strftime("%Y-%m-%d").unique().tolist())
                     if parsed_up is not None and not parsed_up.empty
