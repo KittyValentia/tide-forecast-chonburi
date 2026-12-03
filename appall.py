@@ -620,11 +620,12 @@ def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
     dt_col = find_matching_column(
         df_clean.columns,
         "วัน-เวลา",
-        ["วัน-เวลา", "timestamp", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
+        ["timestamp", "วัน-เวลา", "datetime", "date_time", "วันที่และเวลา", "label", "recorded_at", "created_at", "updated_at"],
     )
-    # 1. ค้นหาคอลัมน์ระดับน้ำจริงก่อนเสมอ (ป้องกันไม่ให้ไปหยิบ measure_level หรือ ref_level)
+
+    # เลือกคอลัมน์ water_level ก่อนเสมอ (ตัด measure_level / ref_level ออก)
     wl_col = None
-    priority_wl_keys = ["water_level", "ระดับน้ำ (ม.)", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "actual", "wl"]
+    priority_wl_keys = ["water_level", "ระดับน้ำตรวจวัด (cm)", "ระดับน้ำ (ม.)", "ระดับน้ำตรวจวัด", "ระดับน้ำจริง", "ระดับน้ำ", "water", "actual", "wl"]
     exclude_wl_keys = ["measure_level", "ref_level", "reference"]
 
     clean_cols = {str(c).strip().lower(): c for c in df_clean.columns}
@@ -661,15 +662,22 @@ def extract_sensor_timeseries_df(raw_df, default_unit="auto"):
         return None
 
     wl_num = pd.to_numeric(df_clean[wl_col], errors="coerce")
-    wl_header_low = str(wl_col).lower()
+    wl_header_low = str(wl_col).strip().lower()
 
+    # แปลงหน่วย ซม. -> ม. ทันทีเมื่อ default_unit=="cm" หรือคอลัมน์ชื่อ water_level / มี (cm)
     if default_unit == "m" or "(m)" in wl_header_low or "(ม.)" in wl_header_low or "msl" in wl_header_low:
         df_clean["wl_m"] = wl_num
-    elif default_unit == "cm" or "(cm)" in wl_header_low or "ซม" in wl_header_low or "_cm" in wl_header_low:
+    elif (
+        default_unit == "cm"
+        or wl_header_low in ("water_level", "water_level_cm")
+        or "(cm)" in wl_header_low
+        or "ซม" in wl_header_low
+        or "_cm" in wl_header_low
+    ):
         df_clean["wl_m"] = wl_num / 100.0
     else:
         med_val = wl_num.dropna().median() if wl_num.notna().any() else 0.0
-        df_clean["wl_m"] = wl_num / 100.0 if med_val > 15.0 else wl_num
+        df_clean["wl_m"] = wl_num / 100.0 if med_val > 5.0 else wl_num
 
     df_valid = df_clean[df_clean["wl_m"].notna()].reset_index(drop=True)
     return df_valid if not df_valid.empty else None
@@ -717,7 +725,8 @@ def build_bangplasoi_forecast_payload(
     now_th = now_thailand()
     today_str = now_th.strftime("%Y-%m-%d")
 
-    df_clean = extract_sensor_timeseries_df(raw_df, default_unit="auto") if raw_df is not None else None
+    df_clean = extract_sensor_timeseries_df(if raw_df is not None and not raw_df.empty:
+    df_clean = extract_sensor_timeseries_df(raw_df, default_unit="cm") if raw_df is not None else None
     avail_dates = (
         sorted(df_clean["dt"].dt.strftime("%Y-%m-%d").unique().tolist())
         if df_clean is not None and not df_clean.empty
