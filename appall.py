@@ -28,8 +28,8 @@ PUBLISH_FILE = "published_forecast.json"
 BPS_CONFIG_FILE = "bangplasoi_config.json"
 TZ_TH = timezone(timedelta(hours=7))
 
-# ค่าเริ่มต้น API Endpoint ของสถานีบางปลาสร้อย (ตั้งค่าผ่าน Secrets: BANGPLASOI_API_URL หรือเมนูเจ้าหน้าที่ในหน้าเว็บ)
-DEFAULT_BPS_API_URL = ""
+# ค่าเริ่มต้น API Endpoint ของสถานีบางปลาสร้อย (สามารถแก้ไขเพิ่มเติมได้ผ่าน Secrets: BANGPLASOI_API_URL หรือเมนูเจ้าหน้าที่ในหน้าเว็บ)
+DEFAULT_BPS_API_URL = "http://119.59.118.223/api/water-level/"
 
 THAI_MONTHS_SHORT = [
     "", "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
@@ -65,7 +65,7 @@ def get_secret_safe(key, default=""):
 
 
 def load_bangplasoi_api_config():
-    """โหลด URL และ Token ของ API สถานีบางปลาสร้อยจาก Secrets, Env หรือไฟล์ Config"""
+    """โหลด URL และ Token ของ API สถานีบางปลาสร้อยจาก Secrets, Env หรือไฟล์ Config (หากไม่มีให้ใช้ค่าเริ่มต้น)"""
     url_env = (
         get_secret_safe("BANGPLASOI_API_URL", "").strip()
         or get_secret_safe("BANGPLASOI_DATA_URL", "").strip()
@@ -1357,7 +1357,7 @@ if is_staff:
             new_bps_url = st.text_input(
                 "API Endpoint URL สถานีตำบลบางปลาสร้อย",
                 value=cur_bps_url,
-                placeholder="เช่น http://119.59.118.223/api/... หรือลิงก์ CSV / Google Sheets",
+                placeholder="เช่น http://119.59.118.223/api/water-level/ หรือลิงก์ CSV / Google Sheets",
                 key="input_bps_api_url",
             )
             new_bps_tok = st.text_input(
