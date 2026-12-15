@@ -1,0 +1,402 @@
+{
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "วงเวียนเรือใบ",
+                "overflow_level": 1.90,
+                "critical_level": 2.00
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.976417,
+                        13.363782
+                    ],
+                    [
+                        100.975816,
+                        13.363973
+                    ],
+                    [
+                        100.975266,
+                        13.36415
+                    ],
+                    [
+                        100.975266,
+                        13.36415
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนเลียบสะพานแลนด์มาร์ค ตอนที่ 2",
+                "overflow_level": 1.90,
+                "critical_level": 2.00
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.975236,
+                        13.364149
+                    ],
+                    [
+                        100.97486,
+                        13.363015
+                    ],
+                    [
+                        100.97486,
+                        13.363015
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนเลียบสะพานแลนด์มาร์ค ตอนที่ 1",
+                "overflow_level": 1.90,
+                "critical_level": 2.00
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.97485,
+                        13.363016
+                    ],
+                    [
+                        100.97461,
+                        13.362318
+                    ],
+                    [
+                        100.97461,
+                        13.362318
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "หมู่บ้านนทีทอง",
+                "overflow_level": 1.90,
+                "critical_level": 2.00
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.978737,
+                        13.357876
+                    ],
+                    [
+                        100.978282,
+                        13.358065
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนพระยาสัจจา",
+                "overflow_level": 2.00,
+                "critical_level": 2.03
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.978625,
+                        13.357566
+                    ],
+                    [
+                        100.979384,
+                        13.359081
+                    ],
+                    [
+                        100.979384,
+                        13.359081
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนหน้าสวนสาธารณะ",
+                "overflow_level": 2.00,
+                "critical_level": 2.05
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.97651,
+                        13.365651
+                    ],
+                    [
+                        100.979086,
+                        13.364799
+                    ],
+                    [
+                        100.979766,
+                        13.364569
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "วงเวียนปลาฉลาม",
+                "overflow_level": 1.97,
+                "critical_level": 2.03
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.976493,
+                        13.365662
+                    ],
+                    [
+                        100.97584,
+                        13.365854
+                    ],
+                    [
+                        100.97584,
+                        13.365854
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนเลียบสะพานแลนด์มาร์ค ตอนที่ 3",
+                "overflow_level": 1.97,
+                "critical_level": 2.03
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.975128,
+                        13.364345
+                    ],
+                    [
+                        100.975608,
+                        13.365819
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนหน้าโรงยิม-แยกบูรณิจ",
+                "overflow_level": 2.00,
+                "critical_level": 2.03
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.97983,
+                        13.364549
+                    ],
+                    [
+                        100.981238,
+                        13.364102
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนแยกบูรณิจ - หน้าร้านอเมซอน",
+                "overflow_level": 2.00,
+                "critical_level": 2.03
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.981292,
+                        13.364081
+                    ],
+                    [
+                        100.982494,
+                        13.363688
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนหน้าอำเภอ - สรรพากร",
+                "overflow_level": 2.05,
+                "critical_level": 2.10
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.980527,
+                        13.36246
+                    ],
+                    [
+                        100.978286,
+                        13.363176
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนหน้า รร.ชลกันยานุกูล",
+                "overflow_level": 2.03,
+                "critical_level": 2.05
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.979943,
+                        13.360592
+                    ],
+                    [
+                        100.980624,
+                        13.362392
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนข้าง รร.ชลกันยานุกูล",
+                "overflow_level": 2.05,
+                "critical_level": 2.10
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.980736,
+                        13.36244
+                    ],
+                    [
+                        100.982459,
+                        13.361871
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนหลังศาลากลางจังหวัดชลบุรี",
+                "overflow_level": 2.05,
+                "critical_level": 2.10
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.982475,
+                        13.361867
+                    ],
+                    [
+                        100.983913,
+                        13.361375
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนมนตเสวี ช่วงหน้าศาล",
+                "overflow_level": 2.05,
+                "critical_level": 2.10
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.981087,
+                        13.363238
+                    ],
+                    [
+                        100.983082,
+                        13.362594
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ถนนมนตเสวี ช่วงหน้าศาลากลาง",
+                "overflow_level": 2.05,
+                "critical_level": 2.10
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.983102,
+                        13.362588
+                    ],
+                    [
+                        100.984385,
+                        13.362161
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "Feature",
+            "properties": {
+                "road_name": "ซอยไกรเกรียงยุค",
+                "overflow_level": 2.00,
+                "critical_level": 2.03
+            },
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [
+                    [
+                        100.983378,
+                        13.370356
+                    ],
+                    [
+                        100.982482,
+                        13.370456
+                    ],
+                    [
+                        100.981536,
+                        13.370488
+                    ],
+                    [
+                        100.979114,
+                        13.37062
+                    ],
+                    [
+                        100.978568,
+                        13.370664
+                    ]
+                ]
+            }
+        }
+    ]
+}
