@@ -900,7 +900,7 @@ def build_bangplasoi_forecast_payload(
         "m4_sub": f"เกณฑ์วิกฤต {crit_level:.2f} ม.",
         "alert_type": alert_type,
         "alert_msg": alert_msg,
-        "chart_title": f"Bang Pla Soi Tide Forecast | Date: {selected_date} ({thai_date_display}) | Peak: {peak_time_hhmm}",
+        "chart_title": f"Bang Pla Soi Tide Surge Forecast | Date: {selected_date} ({thai_date_display}) | Peak: {peak_time_hhmm}",
         "y_title": "ระดับน้ำ (Meters)",
         "harmonic_vals": h_astro.tolist(),
         "actual_map": {str(k): v for k, v in actual_map.items()},
