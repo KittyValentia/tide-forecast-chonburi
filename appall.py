@@ -1399,7 +1399,7 @@ def render_bangplasoi_dashboard_body(pub_data, is_staff=False):
 if "is_staff" not in st.session_state:
     st.session_state["is_staff"] = False
 
-STAFF_PASSWORD = get_secret_safe("STAFF_PASSWORD", "chonburi4200102")
+STAFF_PASSWORD = get_secret_safe("STAFF_PASSWORD", "")
 
 with st.sidebar:
     st.header("👤 สถานะผู้ใช้งานระบบ")
