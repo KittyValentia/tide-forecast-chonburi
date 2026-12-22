@@ -214,11 +214,11 @@ def save_published_forecast(payload_dict, force_github=False):
 # ==============================================================================
 # 2. สมการฮาร์มอนิก & อัลกอริทึม Rolling Anchor (สถานีบางปลาสร้อย)
 # ==============================================================================
-def harmonic_peak_locked(t, H0, A, T_half=360.0):
+def harmonic_peak_locked(t, H0, A, T_half=540.0):
     return H0 + A * np.cos(np.pi * (t - 300.0) / T_half)
 
 
-def harmonic_anchored(t, t_anchor, h_anchor, A_base, T_half=360.0):
+def harmonic_anchored(t, t_anchor, h_anchor, A_base, T_half=540.0):
     """สมการเส้นโค้งฮาร์มอนิกแบบตรึงจุดตรวจวัดล่าสุด (Anchored Harmonic Curve)"""
     return h_anchor + A_base * (
         np.cos(np.pi * (t - 300.0) / T_half) - np.cos(np.pi * (t_anchor - 300.0) / T_half)
@@ -230,7 +230,7 @@ def compute_fresh_jump_rolling_anchor(
     h_obs,
     A_base=0.84,
     H0_base=0.92,
-    T_half=360.0,
+    T_half=540.0,
     fresh_tol=0.005,
     spike_limit=0.80,
 ):
